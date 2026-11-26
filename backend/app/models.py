@@ -206,6 +206,10 @@ class Meeting(Base):
     # A phone mutes the microphone for a backgrounded app, so this much of the
     # recording is silence - the reason a transcript can jump four minutes.
     background_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # How long no sound reached the microphone, measured from the audio by the
+    # browser that recorded it. Covers a muted mic or a dropped headset too,
+    # not only a phone that put us in the background.
+    silent_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Set when the recording is purged by the retention job. The meeting, its
     # transcript and its minutes all survive - only the audio goes.
     audio_deleted_at: Mapped[datetime | None] = mapped_column(

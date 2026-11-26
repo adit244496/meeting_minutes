@@ -153,6 +153,15 @@ def process_meeting(
                     "open while recording."
                 )
 
+            if meeting.silent_ms and meeting.silent_ms > 30_000:
+                quiet = meeting.silent_ms / 1000
+                notes.append(
+                    f"No sound reached the microphone for {quiet / 60:.0f}m "
+                    f"{quiet % 60:.0f}s of this recording. Usually the phone backgrounding "
+                    "the page, but a muted microphone or a headset that dropped out looks "
+                    "the same from here."
+                )
+
             spoken = max(s.end for s in result.segments)
             if meeting.duration_seconds and spoken < meeting.duration_seconds * 0.75:
                 # Either the recording ends in silence, or the model stopped

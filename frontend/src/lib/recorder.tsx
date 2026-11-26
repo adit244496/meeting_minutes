@@ -46,6 +46,8 @@ interface RecorderValue {
   savedCount: number;
   /** The page was hidden mid-recording, so part of the audio is silent. */
   wasHidden: boolean;
+  /** No sound is reaching the microphone right now. */
+  inputSilent: boolean;
   start: (options: StartOptions) => Promise<void>;
   stop: () => void;
   pause: () => void;
@@ -106,6 +108,11 @@ interface Session {
    *  microphone for a backgrounded app, so this is silence in the recording. */
   hiddenMs: number;
   hiddenSince: number | null;
+  /** Milliseconds the microphone delivered silence while recording - measured
+   *  from the audio itself, so it catches a muted mic or a lost Bluetooth
+   *  headset as well as a phone that backgrounded us. */
+  silentMs: number;
+  silentSince: number | null;
 }
 
 export function RecorderProvider({ children }: { children: React.ReactNode }) {
@@ -124,9 +131,14 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
   // discovered in the transcript days later.
   const [wasHidden, setWasHidden] = useState(false);
 
+  // True while no sound is reaching the microphone, so the bar can say so
+  // during the meeting rather than leaving it to the transcript.
+  const [inputSilent, setInputSilent] = useState(false);
+
   const recorder = useRef<MediaRecorder | null>(null);
   const session = useRef<Session | null>(null);
   const wakeLock = useRef<WakeLockSentinel | null>(null);
+  const meter = useRef<{ ctx: AudioContext; stop: () => void } | null>(null);
   const clock = useRef<ReturnType<typeof setInterval> | null>(null);
   const sender = useRef<ReturnType<typeof setInterval> | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
@@ -184,6 +196,87 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [keepAwake]);
 
+  /** Watch the microphone, and keep the page looking busy to the phone.
+   *
+   *  Two jobs in one place because both need the live stream.
+   *
+   *  The meter measures what is actually arriving. That is the only honest
+   *  test: a phone that has muted us, a muted headset, a Bluetooth mic that
+   *  dropped - all of them look identical from the recorder, and all of them
+   *  are silence. Reported live and totalled for the meeting afterwards.
+   *
+   *  Keeping an AudioContext running, with a media session attached, is also
+   *  the strongest hint a web page can give Android that this tab is doing
+   *  something worth leaving alone. It does not beat an OEM battery manager,
+   *  but it does stop Chrome freezing the tab on its own account. */
+  const watchInput = useCallback((stream: MediaStream, title: string) => {
+    try {
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      source.connect(analyser);
+      const buffer = new Float32Array(analyser.fftSize);
+
+      // Below this, nothing useful is being recorded. Ambient room noise with
+      // nobody speaking sits well above it; a muted microphone is flat zero.
+      const FLOOR = 0.0015;
+      let silentFrom: number | null = null;
+
+      const tick = setInterval(() => {
+        const s = session.current;
+        if (!s) return;
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (const v of buffer) sum += v * v;
+        const level = Math.sqrt(sum / buffer.length);
+
+        const now = Date.now();
+        if (level < FLOOR) {
+          if (silentFrom === null) silentFrom = now;
+          // Two seconds of nothing is a pause in the conversation; ten is a
+          // microphone that has stopped reaching us.
+          else if (now - silentFrom > 10_000) setInputSilent(true);
+        } else {
+          if (silentFrom !== null && now - silentFrom > 10_000) {
+            s.silentMs += now - silentFrom;
+          }
+          silentFrom = null;
+          setInputSilent(false);
+        }
+      }, 1000);
+
+      if ("mediaSession" in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: title || "Recording",
+          artist: "Neo Minutes",
+        });
+        navigator.mediaSession.playbackState = "playing";
+      }
+
+      meter.current = {
+        ctx,
+        stop: () => {
+          clearInterval(tick);
+          const s = session.current;
+          if (s && silentFrom !== null && Date.now() - silentFrom > 10_000) {
+            s.silentMs += Date.now() - silentFrom;
+          }
+          if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "none";
+          ctx.close().catch(() => undefined);
+        },
+      };
+    } catch {
+      // No Web Audio: recording still works, it just cannot report silence.
+    }
+  }, []);
+
+  const stopWatching = useCallback(() => {
+    meter.current?.stop();
+    meter.current = null;
+    setInputSilent(false);
+  }, []);
+
   const flush = useCallback(async () => {
     const s = session.current;
     if (!s || !s.enabled || s.sending) return;
@@ -205,10 +298,11 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const upload = useCallback(async (id: string, blob: Blob, name: string, hiddenMs = 0) => {
+  const upload = useCallback(
+    async (id: string, blob: Blob, name: string, hiddenMs = 0, silentMs = 0) => {
     setStatus("saving");
     try {
-      await api.uploadAudio(id, blob, name, hiddenMs);
+      await api.uploadAudio(id, blob, name, hiddenMs, silentMs);
       setFailedUpload(null);
       setSavedCount((n) => n + 1);
     } catch (err) {
@@ -297,6 +391,8 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
           sending: false,
           hiddenMs: 0,
           hiddenSince: null,
+          silentMs: 0,
+          silentSince: null,
         };
         session.current = s;
 
@@ -307,6 +403,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
           }
         };
         mr.onstop = async () => {
+          stopWatching();
           stream.getTracks().forEach((t) => t.stop());
           releaseAwake();
           // Stopped while hidden - close the open stretch before reporting it.
@@ -327,6 +424,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
             new Blob(s.all, { type }),
             `recording.${s.ext === "mp4" ? "m4a" : "webm"}`,
             s.hiddenMs,
+            s.silentMs,
           );
         };
 
@@ -334,6 +432,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
         recorder.current = mr;
         setWasHidden(false);
         keepAwake();
+        watchInput(stream, meeting.title);
         setMeetingId(meeting.id);
         setTitle(meeting.title);
         setLiveOn(enabled);
@@ -388,6 +487,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
       startedAt,
       liveOn,
       wasHidden,
+      inputSilent,
       error,
       canRetryUpload: failedUpload !== null,
       savedCount,
@@ -402,7 +502,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
       },
       clearError: () => setError(""),
     }),
-    [status, meetingId, title, seconds, startedAt, liveOn, wasHidden, error, failedUpload, savedCount, start, stop, pause, resume, upload],
+    [status, meetingId, title, seconds, startedAt, liveOn, wasHidden, inputSilent, error, failedUpload, savedCount, start, stop, pause, resume, upload],
   );
 
   return <RecorderContext.Provider value={value}>{children}</RecorderContext.Provider>;

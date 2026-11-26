@@ -125,6 +125,7 @@ def upload_audio(
     meeting_id: uuid.UUID,
     file: UploadFile = File(...),
     background_ms: float = Form(default=0.0),
+    silent_ms: float = Form(default=0.0),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> Meeting:
@@ -151,6 +152,7 @@ def upload_audio(
     meeting.error = None
     # Reported by the browser that recorded it: see Meeting.background_ms.
     meeting.background_ms = background_ms or None
+    meeting.silent_ms = silent_ms or None
     db.commit()
 
     process_meeting_task.delay(str(meeting.id))

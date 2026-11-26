@@ -404,10 +404,11 @@ export const api = {
    *  phone mutes the microphone for a backgrounded app, so that much of the
    *  recording is silent - worth recording against the meeting so the gap has
    *  an explanation rather than being a mystery in the transcript. */
-  uploadAudio: (id: string, file: Blob, filename: string, hiddenMs = 0) => {
+  uploadAudio: (id: string, file: Blob, filename: string, hiddenMs = 0, silentMs = 0) => {
     const form = new FormData();
     form.append("file", file, filename);
     if (hiddenMs > 0) form.append("background_ms", String(Math.round(hiddenMs)));
+    if (silentMs > 0) form.append("silent_ms", String(Math.round(silentMs)));
     return request<Meeting>(`/api/meetings/${id}/audio`, { method: "POST", body: form });
   },
   reprocess: (id: string) => request<Meeting>(`/api/meetings/${id}/reprocess`, { method: "POST" }),

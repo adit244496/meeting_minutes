@@ -62,7 +62,12 @@ function RecordingBar() {
             {/* The phone muted the microphone while this page was behind
                 something else. Said now, while the meeting can still be
                 salvaged, rather than discovered in the transcript later. */}
-            {r.wasHidden && (
+            {/* Measured from the microphone itself, so it catches a muted
+                mic or a dropped headset as well as a backgrounded page. */}
+            {r.inputSilent && r.status === "recording" && (
+              <span className="hidden-warn"> · no sound reaching the microphone</span>
+            )}
+            {r.wasHidden && !r.inputSilent && (
               <span className="hidden-warn">
                 {" "}
                 · the screen was locked — that part is silent
