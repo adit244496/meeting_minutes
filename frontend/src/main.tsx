@@ -10,6 +10,21 @@ import Admin from "./pages/Admin";
 import { initTheme } from "./lib/theme";
 import "./index.css";
 
+/** Register the service worker, which exists only so the app can be installed.
+ *
+ *  An installed app gets its own task on Android rather than being a tab the
+ *  browser may freeze, which is the best chance a web page has of still
+ *  recording when the phone is on something else. It caches nothing - see
+ *  public/sw.js. Localhost over plain HTTP counts as secure, so this also
+ *  works in development. */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      // Not fatal: the app runs fine uninstalled.
+    });
+  });
+}
+
 initTheme();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
