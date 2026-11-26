@@ -143,6 +143,16 @@ def process_meeting(
             )
             if not result.segments:
                 raise RuntimeError("ASR returned an empty transcript")
+            if meeting.background_ms and meeting.background_ms > 5000:
+                away = meeting.background_ms / 1000
+                notes.append(
+                    f"The recording page was in the background for "
+                    f"{away / 60:.0f}m {away % 60:.0f}s. Phones mute the microphone for "
+                    "an app that is not in front, so that part of the recording is "
+                    "silent and has no transcript. Keep the screen on and this page "
+                    "open while recording."
+                )
+
             spoken = max(s.end for s in result.segments)
             if meeting.duration_seconds and spoken < meeting.duration_seconds * 0.75:
                 # Either the recording ends in silence, or the model stopped

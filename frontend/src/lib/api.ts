@@ -400,9 +400,14 @@ export const api = {
     meetingId: string,
     body: { series_id?: string | null; new_series_name?: string | null; include_meeting_ids?: string[] },
   ) => request<Meeting>(`/api/meetings/${meetingId}/series`, { method: "PUT", body: JSON.stringify(body) }),
-  uploadAudio: (id: string, file: Blob, filename: string) => {
+  /** `hiddenMs` is how long the recording page spent in the background. A
+   *  phone mutes the microphone for a backgrounded app, so that much of the
+   *  recording is silent - worth recording against the meeting so the gap has
+   *  an explanation rather than being a mystery in the transcript. */
+  uploadAudio: (id: string, file: Blob, filename: string, hiddenMs = 0) => {
     const form = new FormData();
     form.append("file", file, filename);
+    if (hiddenMs > 0) form.append("background_ms", String(Math.round(hiddenMs)));
     return request<Meeting>(`/api/meetings/${id}/audio`, { method: "POST", body: form });
   },
   reprocess: (id: string) => request<Meeting>(`/api/meetings/${id}/reprocess`, { method: "POST" }),

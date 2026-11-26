@@ -44,6 +44,8 @@ interface RecorderValue {
   canRetryUpload: boolean;
   /** Increments whenever a recording finishes uploading, so lists can refresh. */
   savedCount: number;
+  /** The page was hidden mid-recording, so part of the audio is silent. */
+  wasHidden: boolean;
   start: (options: StartOptions) => Promise<void>;
   stop: () => void;
   pause: () => void;
@@ -100,6 +102,10 @@ interface Session {
   pieces: Blob[];
   sent: number;
   sending: boolean;
+  /** Milliseconds this page spent hidden while recording. A phone mutes the
+   *  microphone for a backgrounded app, so this is silence in the recording. */
+  hiddenMs: number;
+  hiddenSince: number | null;
 }
 
 export function RecorderProvider({ children }: { children: React.ReactNode }) {
@@ -113,11 +119,70 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
   const [failedUpload, setFailedUpload] = useState<{ id: string; blob: Blob; name: string } | null>(null);
   const [savedCount, setSavedCount] = useState(0);
 
+  // Set once the page has been hidden mid-recording, so the bar can say that
+  // the audio from that stretch is silent rather than leaving it to be
+  // discovered in the transcript days later.
+  const [wasHidden, setWasHidden] = useState(false);
+
   const recorder = useRef<MediaRecorder | null>(null);
   const session = useRef<Session | null>(null);
+  const wakeLock = useRef<WakeLockSentinel | null>(null);
   const clock = useRef<ReturnType<typeof setInterval> | null>(null);
   const sender = useRef<ReturnType<typeof setInterval> | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
+
+  /** Ask the device to keep the screen on while recording.
+   *
+   *  This is the fix for the hole this whole mechanism is about: when a phone
+   *  locks its screen, the browser goes to the background, and Android and iOS
+   *  both mute the microphone for a background app. The recorder keeps writing
+   *  - so the timeline stays intact - but what it writes is silence. A screen
+   *  lock is the usual way that happens, and this prevents it.
+   *
+   *  Best-effort: Safari only learned this in 16.4, and the lock is dropped
+   *  whenever the page is hidden, which is why it is taken again on the way
+   *  back. */
+  const keepAwake = useCallback(async () => {
+    try {
+      if (!("wakeLock" in navigator) || wakeLock.current) return;
+      wakeLock.current = await navigator.wakeLock.request("screen");
+      wakeLock.current.addEventListener("release", () => {
+        wakeLock.current = null;
+      });
+    } catch {
+      // Denied, unsupported, or the tab was not visible. The warning below
+      // still tells the user what happened.
+    }
+  }, []);
+
+  const releaseAwake = useCallback(() => {
+    wakeLock.current?.release().catch(() => undefined);
+    wakeLock.current = null;
+  }, []);
+
+  // Count the time the page spends hidden while recording, and take the wake
+  // lock again on the way back.
+  useEffect(() => {
+    function onVisibility() {
+      const s = session.current;
+      if (!s) return;
+      if (document.hidden) {
+        s.hiddenSince = Date.now();
+      } else {
+        if (s.hiddenSince) {
+          const away = Date.now() - s.hiddenSince;
+          s.hiddenMs += away;
+          s.hiddenSince = null;
+          // A second or two is switching apps by accident; longer is a lock
+          // screen, and that stretch of the recording is silent.
+          if (away > 3000) setWasHidden(true);
+        }
+        keepAwake();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [keepAwake]);
 
   const flush = useCallback(async () => {
     const s = session.current;
@@ -140,10 +205,10 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const upload = useCallback(async (id: string, blob: Blob, name: string) => {
+  const upload = useCallback(async (id: string, blob: Blob, name: string, hiddenMs = 0) => {
     setStatus("saving");
     try {
-      await api.uploadAudio(id, blob, name);
+      await api.uploadAudio(id, blob, name, hiddenMs);
       setFailedUpload(null);
       setSavedCount((n) => n + 1);
     } catch (err) {
@@ -230,6 +295,8 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
           pieces: [],
           sent: 0,
           sending: false,
+          hiddenMs: 0,
+          hiddenSince: null,
         };
         session.current = s;
 
@@ -241,6 +308,12 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
         };
         mr.onstop = async () => {
           stream.getTracks().forEach((t) => t.stop());
+          releaseAwake();
+          // Stopped while hidden - close the open stretch before reporting it.
+          if (s.hiddenSince) {
+            s.hiddenMs += Date.now() - s.hiddenSince;
+            s.hiddenSince = null;
+          }
           if (clock.current) clearInterval(clock.current);
           if (sender.current) clearInterval(sender.current);
           recorder.current = null;
@@ -249,11 +322,18 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
           if (s.enabled) await api.liveStop(s.meetingId).catch(() => undefined);
           // The complete recording, not the live pieces, is what the final
           // transcript and minutes are made from.
-          await upload(s.meetingId, new Blob(s.all, { type }), `recording.${s.ext === "mp4" ? "m4a" : "webm"}`);
+          await upload(
+            s.meetingId,
+            new Blob(s.all, { type }),
+            `recording.${s.ext === "mp4" ? "m4a" : "webm"}`,
+            s.hiddenMs,
+          );
         };
 
         mr.start(5000); // flush every 5s so a crash does not lose everything
         recorder.current = mr;
+        setWasHidden(false);
+        keepAwake();
         setMeetingId(meeting.id);
         setTitle(meeting.title);
         setLiveOn(enabled);
@@ -307,6 +387,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
       seconds,
       startedAt,
       liveOn,
+      wasHidden,
       error,
       canRetryUpload: failedUpload !== null,
       savedCount,
@@ -321,7 +402,7 @@ export function RecorderProvider({ children }: { children: React.ReactNode }) {
       },
       clearError: () => setError(""),
     }),
-    [status, meetingId, title, seconds, startedAt, liveOn, error, failedUpload, savedCount, start, stop, pause, resume, upload],
+    [status, meetingId, title, seconds, startedAt, liveOn, wasHidden, error, failedUpload, savedCount, start, stop, pause, resume, upload],
   );
 
   return <RecorderContext.Provider value={value}>{children}</RecorderContext.Provider>;

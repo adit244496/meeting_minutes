@@ -2000,3 +2000,7 @@ body { background: var(--bg); }
   .stat-label { font-size: 0.68rem; }
   .settings-nav-item .label { font-size: 0.86rem; }
 }
+
+/* The screen locked mid-recording: the audio from that stretch is silent, and
+   amber on the recording bar is the moment it can still be acted on. */
+.hidden-warn { color: var(--warn); font-weight: 600; }

@@ -8,7 +8,17 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -114,6 +124,7 @@ def update_meeting(
 def upload_audio(
     meeting_id: uuid.UUID,
     file: UploadFile = File(...),
+    background_ms: float = Form(default=0.0),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> Meeting:
@@ -138,6 +149,8 @@ def upload_audio(
     meeting.audio_key = key
     meeting.status = MeetingStatus.uploaded
     meeting.error = None
+    # Reported by the browser that recorded it: see Meeting.background_ms.
+    meeting.background_ms = background_ms or None
     db.commit()
 
     process_meeting_task.delay(str(meeting.id))

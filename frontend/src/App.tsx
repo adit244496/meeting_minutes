@@ -59,6 +59,15 @@ function RecordingBar() {
               </span>
             )}
             {r.status === "recording" && r.liveOn && <span className="dim"> · live transcript on</span>}
+            {/* The phone muted the microphone while this page was behind
+                something else. Said now, while the meeting can still be
+                salvaged, rather than discovered in the transcript later. */}
+            {r.wasHidden && (
+              <span className="hidden-warn">
+                {" "}
+                · the screen was locked — that part is silent
+              </span>
+            )}
           </span>
           {r.meetingId && !onMeetingPage && (r.status === "recording" || r.status === "paused") && (
             <Link className="small" to={`/meetings/${r.meetingId}`}>

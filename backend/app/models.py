@@ -202,6 +202,10 @@ class Meeting(Base):
     # the meeting has been processed, and for meetings recorded before this
     # existed - playback falls back to the original.
     playback_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # How long the recording page spent in the background, in milliseconds.
+    # A phone mutes the microphone for a backgrounded app, so this much of the
+    # recording is silence - the reason a transcript can jump four minutes.
+    background_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Set when the recording is purged by the retention job. The meeting, its
     # transcript and its minutes all survive - only the audio goes.
     audio_deleted_at: Mapped[datetime | None] = mapped_column(
