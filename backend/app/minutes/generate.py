@@ -401,6 +401,30 @@ DETAILED_INSTRUCTIONS = """This is the DETAILED version - a complete record of t
 - open_questions: every question raised but left unresolved."""
 
 
+def _limit_detail(exc) -> str | None:
+    """The provider's own words for a limit, or None if this is not one.
+
+    Both SDKs bury it in the same place, and both use several names for the
+    same situation: a spend cap configured on the account, a quota, a rate
+    limit. What they share is that the key is fine and the request is not.
+    """
+    body = getattr(exc, "body", None) or {}
+    message = ""
+    if isinstance(body, dict):
+        inner = body.get("error") or {}
+        if isinstance(inner, dict):
+            message = str(inner.get("message") or "")
+    if not message:
+        message = str(exc)
+    lowered = message.lower()
+    if any(
+        hint in lowered
+        for hint in ("usage limit", "credit balance", "quota", "rate limit", "billing")
+    ):
+        return message if message.endswith(".") else message + "."
+    return None
+
+
 def _missing_key(provider_name: str, env_var: str) -> RuntimeError:
     # Say this plainly rather than letting the SDK raise an auth error from
     # deep inside a worker task. Transcription uses a different provider, so a
@@ -466,6 +490,11 @@ def _generate_openai(
                     response = event.response
     except openai.AuthenticationError as exc:
         raise credentials.rejected("OpenAI", "openai_api_key", api_key) from exc
+    except openai.APIStatusError as exc:
+        detail = _limit_detail(exc)
+        if detail is None:
+            raise
+        raise credentials.out_of_credit("OpenAI", "openai_api_key", detail) from exc
 
     if response is None:
         raise RuntimeError("OpenAI closed the stream without a final response")
@@ -530,6 +559,11 @@ def _generate_anthropic(
                 response = stream.get_final_message()
     except anthropic.AuthenticationError as exc:
         raise credentials.rejected("Anthropic", "anthropic_api_key", api_key) from exc
+    except anthropic.APIStatusError as exc:
+        detail = _limit_detail(exc)
+        if detail is None:
+            raise
+        raise credentials.out_of_credit("Anthropic", "anthropic_api_key", detail) from exc
 
     minutes = response.parsed_output
     report(1.0, "Minutes written")

@@ -215,6 +215,13 @@ def _openai(system: str, body: str, model: str, api_key: str) -> str:
         response = client.responses.create(model=model, instructions=system, input=body)
     except openai.AuthenticationError as exc:
         raise credentials.rejected("OpenAI", "openai_api_key", api_key) from exc
+    except openai.APIStatusError as exc:
+        from app.minutes.generate import _limit_detail
+
+        detail = _limit_detail(exc)
+        if detail is None:
+            raise
+        raise credentials.out_of_credit("OpenAI", "openai_api_key", detail) from exc
     return response.output_text or ""
 
 
@@ -236,4 +243,11 @@ def _anthropic(system: str, body: str, model: str, api_key: str) -> str:
         )
     except anthropic.AuthenticationError as exc:
         raise credentials.rejected("Anthropic", "anthropic_api_key", api_key) from exc
+    except anthropic.APIStatusError as exc:
+        from app.minutes.generate import _limit_detail
+
+        detail = _limit_detail(exc)
+        if detail is None:
+            raise
+        raise credentials.out_of_credit("Anthropic", "anthropic_api_key", detail) from exc
     return "".join(block.text for block in message.content if getattr(block, "type", "") == "text")

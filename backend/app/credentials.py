@@ -305,6 +305,25 @@ def rejected(provider_name: str, key: str, value: str) -> RuntimeError:
     )
 
 
+def out_of_credit(provider_name: str, key: str, detail: str) -> RuntimeError:
+    """The provider accepted the key and refused the work: a spend cap, a quota
+    or a rate limit.
+
+    Nothing about the app or the key is wrong, so the message has to say that
+    rather than leaving an SDK's JSON on the page for somebody to decode. The
+    account's own limit and the date it resets are in `detail`, which the
+    provider wrote and which is the only part that varies.
+    """
+    other = "OpenAI" if key.startswith("anthropic") else "Anthropic"
+    return RuntimeError(
+        f"{provider_name} refused the request: {detail} Nothing is wrong with the "
+        f"key or the meeting - this is the limit on the {provider_name} account "
+        f"itself. Raise it in the {provider_name} console, or switch the minutes "
+        f"provider to {other} under Settings > AI providers and generate them "
+        "again. The transcript is unaffected."
+    )
+
+
 def mask(value: str) -> str:
     """Enough to recognise a key by, not enough to use."""
     if not value:
